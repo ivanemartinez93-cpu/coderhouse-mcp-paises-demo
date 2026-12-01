@@ -8,7 +8,8 @@ import {
 } from "@google/genai";
 import { z } from "zod";
 import { callCountryTool, connectCountryMcp, discoverCountryTools } from "./mcp-client.js";
-import type { CountryOutputSchema } from "./countries.js";
+import { CountryInputSchema, type CountryOutputSchema } from "./countries.js";
+import { createLoopbackGeminiGenerator } from "./gemini-relay.js";
 
 export const DEFAULT_MODEL = "gemini-3.8-flash";
 export const QuestionSchema = z.string().trim().min(1).max(500);
@@ -25,6 +26,14 @@ const systemInstruction = [
 type Generate = (request: GenerateContentParameters) => Promise<GenerateContentResponse>;
 
 export function createGeminiGenerator(): Generate {
+  const relayUrl = process.env.GEMINI_RELAY_URL?.trim();
+  const relayToken = process.env.GEMINI_RELAY_TOKEN?.trim();
+  if (relayUrl || relayToken) {
+    if (!relayUrl || !relayToken) {
+      throw new Error("Configurá GEMINI_RELAY_URL y GEMINI_RELAY_TOKEN juntos.");
+    }
+    return createLoopbackGeminiGenerator(relayUrl, relayToken);
+  }
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) throw new Error("Configurá GEMINI_API_KEY en el entorno.");
   const sdk = new GoogleGenAI({
@@ -37,7 +46,16 @@ export function createGeminiGenerator(): Generate {
 
 type AgentOptions = {
   generate?: Generate;
-  countryMode?: "fixture" | "live";
+  countryMode?: "fixture" | "live" | "worldbank";
+};
+
+type CountryOutput = z.infer<typeof CountryOutputSchema>;
+type Trace = {
+  turn: number;
+  tool: "get_country_info" | "desconocida";
+  args?: z.infer<typeof CountryInputSchema>;
+  ok: boolean;
+  source?: CountryOutput["source"];
 };
 
 export async function runAgent(question: string, options: AgentOptions = {}) {
@@ -59,7 +77,8 @@ export async function runAgent(question: string, options: AgentOptions = {}) {
     }));
     const availableNames = new Set(discovered.map(tool => tool.name));
     const contents: Content[] = [{ role: "user", parts: [{ text: cleanQuestion }] }];
-    const evidence = new Map<string, z.infer<typeof CountryOutputSchema>>();
+    const evidence = new Map<string, CountryOutput>();
+    const trace: Trace[] = [];
     let toolCalls = 0;
 
     for (let turn = 1; turn <= MAX_MODEL_TURNS; turn += 1) {
@@ -77,19 +96,20 @@ export async function runAgent(question: string, options: AgentOptions = {}) {
       const modelContent = response.candidates?.[0]?.content;
       const calls = response.functionCalls ?? [];
       if (calls.length === 0) {
-        const text = response.text?.trim();
+        const text = modelContent?.parts?.filter(part => !part.thought)
+          .map(part => part.text ?? "").join("").trim();
         if (evidence.size === 0 || !text) {
-          return { status: "sin_evidencia", text: "No se obtuvieron datos verificables para esta consulta.", turns: turn, toolCalls, evidence: [] };
+          return { status: "sin_evidencia", text: "No se obtuvieron datos verificables para esta consulta.", turns: turn, toolCalls, evidence: [], trace };
         }
         const sources = [...evidence.values()];
         const label = sources.some(source => source.source === "fixture") ? "Fuente local de muestra. " : "";
-        return { status: "respondido", text: label + text, turns: turn, toolCalls, evidence: sources };
+        return { status: "respondido", text: label + text, turns: turn, toolCalls, evidence: sources, trace };
       }
 
       // Preserve the complete candidate (including any function IDs and thought signatures).
       if (!modelContent) throw new Error("Gemini devolvió llamadas sin su mensaje completo.");
       if (turn === MAX_MODEL_TURNS || toolCalls + calls.length > MAX_TOOL_CALLS) {
-        return { status: "limite_alcanzado", text: "La consulta alcanzó su límite de pasos.", turns: turn, toolCalls, evidence: [...evidence.values()] };
+        return { status: "limite_alcanzado", text: "La consulta alcanzó su límite de pasos.", turns: turn, toolCalls, evidence: [...evidence.values()], trace };
       }
       contents.push(modelContent);
       const results: Part[] = [];
@@ -100,6 +120,13 @@ export async function runAgent(question: string, options: AgentOptions = {}) {
         const result = availableNames.has(name)
           ? await callCountryTool(client, name, call.args)
           : { ok: false, error: "Herramienta no disponible." };
+        const validArgs = CountryInputSchema.safeParse(call.args);
+        const known = name === "get_country_info" && availableNames.has(name);
+        trace.push({
+          turn, tool: known ? "get_country_info" : "desconocida", ok: result.ok,
+          ...(known && validArgs.success ? { args: validArgs.data } : {}),
+          ...(result.ok && result.data ? { source: result.data.source } : {})
+        });
         if (result.ok && result.data) evidence.set(result.data.name, result.data);
         results.push({
           functionResponse: {

@@ -2,17 +2,19 @@
 
 Proyecto de Coderhouse. Consulta de solo lectura para Argentina, Canadá y Japón. Reutiliza el contrato de países de la preentrega 1 y mantiene separados el acceso a datos, el protocolo MCP y el host de Gemini.
 
+La demostración HTTPS verificó dos conversaciones con Gemini real y MCP. [Despliegue, captura, registros y trazas](DEPLOY.md).
+
 ## Arquitectura
 
 ```text
 Consulta → host @google/genai → cliente MCP ── stdio ── servidor MCP
                   ↑                 ↕                         ↓
-       historial y resultados  tools/list, tools/call   REST Countries v5
+       historial y resultados  tools/list, tools/call   API de países
 ```
 
-- **Servidor.** `src/server.ts` expone `get_country_info` por stdio con validación Zod de entrada y salida. El JSON del protocolo usa stdout y los logs van por stderr. `src/countries.ts` proyecta nombre, capital, población y región, e identifica la fuente de cada dato. Las llamadas reales son GET sobre un destino fijo, sin permitir redirecciones.
+- **Servidor.** `src/server.ts` expone `get_country_info` por stdio con validación Zod de entrada y salida. El JSON del protocolo usa stdout y los logs van por stderr. `src/countries.ts` proyecta nombre, capital, población y región e identifica la fuente de cada dato. Las llamadas reales son GET sobre destinos fijos sin redirecciones.
 - **Cliente.** `src/mcp-client.ts` lanza el servidor como proceso hijo, obtiene el nombre, descripción y esquemas mediante `tools/list` y ejecuta mediante `tools/call`. El cliente verifica una lista de herramientas permitidas, los argumentos y la salida estructurada. Solo pasa al hijo la configuración de países que necesita.
-- **Host.** `src/gemini.ts` anuncia las herramientas descubiertas como declaraciones de Gemini. Conserva los mensajes y las respuestas de herramienta con su identificador durante la consulta. El máximo es cinco turnos y cinco llamadas a herramientas. Espera evidencia de MCP antes de mostrar la respuesta del modelo. Cada consulta tiene historial propio.
+- **Host.** `src/gemini.ts` anuncia las herramientas descubiertas como declaraciones de Gemini. Conserva los mensajes y las respuestas de herramienta con su identificador durante la consulta. El máximo es cinco turnos y cinco llamadas a herramientas. Espera evidencia de MCP antes de mostrar la respuesta del modelo. Cada consulta tiene historial propio. La traza conserva los argumentos validados y la fuente.
 - **Servicio.** `src/http.ts` entrega `GET /healthz` y un `POST /query` con token, límite de tamaño y una consulta activa a la vez. El control de salud comprueba que el servidor esté escuchando.
 
 ## Verificación local sin credenciales
@@ -24,6 +26,7 @@ npm ci
 npm run build
 npm run mcp:check
 npm run agent:check
+npm run relay:check
 ```
 
 El primer chequeo usa un servidor MCP real con un conjunto de muestra. Verifica que el servidor publique la herramienta, devuelva Ottawa para Canadá y rechace argumentos inválidos. El segundo simula las respuestas de Gemini e integra el mismo proceso hijo real. Comprueba que la declaración se construya desde el descubrimiento, el historial conserve llamada y resultado, y un modelo que insista se detenga en el quinto turno. Las poblaciones de muestra son ilustrativas. Ver [evidencia local](EVIDENCIA_LOCAL.md).
@@ -57,6 +60,10 @@ La captura de la interfaz del Inspector oficial se incorpora en `docs/` después
 
 Copiá `.env.example` a `.env`. Completá `GEMINI_API_KEY` con tu clave y `REST_COUNTRIES_API_KEY` con la de REST Countries v5. En `COUNTRY_DATA_MODE=live`, un fallo real devuelve un error. `COUNTRY_DATA_MODE=fixture` usa solamente datos ilustrativos para países y permite probar el host con una clave de Gemini. El valor predeterminado es `gemini-3.8-flash`, configurable con `GEMINI_MODEL`. La consigna menciona Gemini 1.5 Flash. Se eligió una versión Flash estable publicada con soporte de llamadas a funciones.
 
+Fijá `COUNTRY_DATA_MODE=worldbank` para consultar la API pública del Banco Mundial. El resultado identifica la fuente `world-bank-v2` y el año de la última observación de población disponible. La región corresponde a la clasificación del Banco Mundial. La API del Banco Mundial funciona sin clave. [Metadatos por país](https://datahelpdesk.worldbank.org/knowledgebase/articles/898590-country-api-queries) · [Indicadores del Banco Mundial](https://datahelpdesk.worldbank.org/knowledgebase/articles/889392-about-the-indicators-api).
+
+Si Gemini ya está configurado en n8n, el host local también puede usar `GEMINI_RELAY_URL` y `GEMINI_RELAY_TOKEN`. El relay debe escuchar en loopback y completar el contrato de Gemini. La clave de Gemini permanece en n8n. El SDK directo sigue disponible al omitir las variables del relay.
+
 ```text
 npm run agent -- "¿Cuál es la capital de Canadá?"
 ```
@@ -70,7 +77,7 @@ docker build -t coderhouse-mcp-countries .
 docker run --rm --env-file .env --env HOST=0.0.0.0 -p 127.0.0.1:3000:3000 coderhouse-mcp-countries
 ```
 
-El contenedor ejecuta el JavaScript compilado con un usuario sin privilegios. Las claves se inyectan al ejecutar y `.env` se excluye de Git y Docker. Para alojarlo, configurá las variables como secretos del servicio y publicá el host detrás de HTTPS. Conservá como evidencia la URL de salud, una consulta autenticada con datos de REST Countries y la salida del host que muestre la llamada al servidor. Por ahora hay comprobación local de MCP y simulación del modelo. La llamada a Gemini con clave real y el alojamiento quedan pendientes.
+El contenedor ejecuta el JavaScript compilado con un usuario sin privilegios. Las claves se inyectan al ejecutar y `.env` se excluye de Git y Docker. La respuesta HTTP incluye la traza de herramientas con sus argumentos y la procedencia de los datos. [Pruebas de aceptación](docs/pruebas-de-aceptacion.md).
 
 ## Referencias
 

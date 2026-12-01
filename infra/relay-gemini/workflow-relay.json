@@ -1,0 +1,108 @@
+{
+  "name": "Biblioteca Demo - Relay local Gemini",
+  "nodes": [
+    {
+      "id": "416f8955-ba55-4877-b654-eac9aee6300d",
+      "name": "Entrada autenticada",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "726f4f7b-d7d9-4d2a-a925-c0bf0bd416cd",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "mcp-gemini-local",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "68f5daa3-e90d-499e-917d-a91e05aaf941",
+      "name": "Gemini oficial",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        240,
+        0
+      ],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googlePalmApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "timeout": 15000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "cbfa3b18-b456-4f3d-b296-60dfc4849c93",
+      "name": "Respuesta segura",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json.statusCode === 200 && $json.body ? $json.body : {error: 'gemini_upstream_failure', upstreamStatus: typeof $json.statusCode === 'number' ? $json.statusCode : null} }}",
+        "options": {
+          "responseCode": "={{ $json.statusCode === 200 && $json.body ? 200 : ($json.statusCode === 429 ? 429 : 502) }}"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Entrada autenticada": {
+      "main": [
+        [
+          {
+            "node": "Gemini oficial",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini oficial": {
+      "main": [
+        [
+          {
+            "node": "Respuesta segura",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "none",
+    "saveDataSuccessExecution": "none",
+    "saveManualExecutions": false,
+    "saveExecutionProgress": false
+  }
+}

@@ -14,7 +14,8 @@ const CountryFactsSchema = z.strictObject({
 });
 
 export const CountryOutputSchema = CountryFactsSchema.extend({
-  source: z.enum(["rest-countries-v5", "fixture"])
+  source: z.enum(["rest-countries-v5", "world-bank-v2", "fixture"]),
+  populationYear: z.number().int().min(1900).max(2100).optional()
 });
 
 type CountryFacts = z.infer<typeof CountryFactsSchema>;
@@ -43,6 +44,61 @@ type CountryResult =
   | { ok: false; code: string; error: string };
 
 const API = "https://api.restcountries.com/countries/v5";
+const WORLD_BANK = "https://api.worldbank.org/v2/country";
+const POPULATION_INDICATOR = "SP.POP.TOTL";
+const isoCodes: Record<CountryName, string> = { argentina: "ARG", canada: "CAN", japan: "JPN" };
+
+const WorldBankCountry = z.tuple([z.unknown(), z.array(z.object({
+  id: z.string(),
+  name: z.string(),
+  capitalCity: z.string(),
+  region: z.object({ value: z.string() })
+}))]);
+
+const WorldBankPopulation = z.tuple([z.unknown(), z.array(z.object({
+  countryiso3code: z.string(),
+  indicator: z.object({ id: z.string() }),
+  value: z.number().int().positive(),
+  date: z.string().regex(/^\d{4}$/)
+}))]);
+
+async function getWorldBankCountry(country: CountryName): Promise<CountryResult> {
+  const iso = isoCodes[country];
+  const options = { redirect: "error", signal: AbortSignal.timeout(10_000) } as const;
+  try {
+    const [metadata, population] = await Promise.all([
+      fetch(`${WORLD_BANK}/${iso}?format=json`, options),
+      fetch(`${WORLD_BANK}/${iso}/indicator/${POPULATION_INDICATOR}?format=json&mrnev=1`, options)
+    ]);
+    if (!metadata.ok || !population.ok) {
+      return { ok: false, code: "HTTP", error: "El Banco Mundial no devolvió los dos resultados necesarios." };
+    }
+    const profile = WorldBankCountry.safeParse(await metadata.json());
+    const observations = WorldBankPopulation.safeParse(await population.json());
+    if (!profile.success || !observations.success) {
+      return { ok: false, code: "INVALID_RESPONSE", error: "El JSON del Banco Mundial no cumple el contrato." };
+    }
+    const place = profile.data[1].find(row => row.id === iso);
+    const estimate = observations.data[1].find(row =>
+      row.countryiso3code === iso && row.indicator.id === POPULATION_INDICATOR
+    );
+    const normalized = CountryOutputSchema.safeParse({
+      name: place?.name,
+      capital: place?.capitalCity,
+      region: place?.region.value,
+      population: estimate?.value,
+      populationYear: estimate && Number(estimate.date),
+      source: "world-bank-v2"
+    });
+    return normalized.success
+      ? { ok: true, data: normalized.data }
+      : { ok: false, code: "INVALID_RESPONSE", error: "No se verificaron todos los campos del país pedido." };
+  } catch (error) {
+    return error instanceof SyntaxError
+      ? { ok: false, code: "INVALID_RESPONSE", error: "El Banco Mundial devolvió JSON inválido." }
+      : { ok: false, code: "NETWORK", error: "No se pudo consultar al Banco Mundial." };
+  }
+}
 
 export async function getCountryInfo(input: unknown): Promise<CountryResult> {
   const parsedInput = CountryInputSchema.safeParse(input);
@@ -55,6 +111,7 @@ export async function getCountryInfo(input: unknown): Promise<CountryResult> {
   if (mode === "fixture") {
     return { ok: true, data: CountryOutputSchema.parse({ ...fixtures[country], source: "fixture" }) };
   }
+  if (mode === "worldbank") return getWorldBankCountry(country);
   const apiKey = process.env.REST_COUNTRIES_API_KEY?.trim();
   if (mode !== "live" || !apiKey) {
     return { ok: false, code: "CONFIGURATION", error: "Revisá COUNTRY_DATA_MODE y la configuración de REST Countries." };

@@ -9,9 +9,47 @@ const expectedAuthorization = Buffer.from("Bearer " + token, "utf8");
 const generate = createGeminiGenerator();
 const port = Number(process.env.PORT || 3000);
 const host = process.env.HOST?.trim() || "127.0.0.1";
+const startedAt = new Date().toISOString();
+const dataMode = process.env.COUNTRY_DATA_MODE?.trim() || "live";
 const MAX_BODY_BYTES = 4096;
 const Query = z.strictObject({ question: QuestionSchema });
 let busy = false;
+
+if (!["live", "worldbank", "fixture"].includes(dataMode)) {
+  throw new Error("COUNTRY_DATA_MODE debe ser live, worldbank o fixture.");
+}
+if (dataMode === "live" && !process.env.REST_COUNTRIES_API_KEY?.trim()) {
+  throw new Error("Configurá REST_COUNTRIES_API_KEY para COUNTRY_DATA_MODE=live.");
+}
+
+const sources: Record<string, string> = {
+  live: "REST Countries v5",
+  worldbank: "Banco Mundial v2",
+  fixture: "Datos de muestra"
+};
+
+function statusPage(response: ServerResponse) {
+  response.writeHead(200, {
+    "Content-Type": "text/html; charset=utf-8",
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'"
+  });
+  response.end(`<!doctype html>
+<html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Agente de países con MCP y Gemini</title>
+<style>body{background:#f2f6f5;color:#172e29;font:17px/1.5 system-ui;margin:0}
+main{max-width:650px;margin:8vh auto;padding:30px 36px;background:white;border:1px solid #cfdfda;border-radius:12px}
+h1{font-size:30px;line-height:1.2;margin-top:0}dt{font-weight:650;margin-top:12px}
+dd{margin-left:0}a{color:#075e51}code{font-size:.94em}</style>
+<main><h1>Agente de países con MCP y Gemini</h1>
+<dl><dt>Estado del host</dt><dd>Escuchando</dd>
+<dt>Inicio del proceso en UTC</dt><dd><time datetime="${startedAt}">${startedAt}</time></dd>
+<dt>Fuente de datos seleccionada</dt><dd>${sources[dataMode]}</dd>
+<dt>Países disponibles</dt><dd>Argentina, Canadá y Japón</dd></dl>
+<p><a href="/healthz">Consultar estado HTTP del host</a></p>
+<p><code>POST /query</code> requiere un token.</p></main></html>`);
+}
 
 function reply(response: ServerResponse, status: number, data: object) {
   response.writeHead(status, {
@@ -29,6 +67,10 @@ function isAuthorized(request: IncomingMessage) {
 }
 
 async function handle(request: IncomingMessage, response: ServerResponse) {
+  if (request.method === "GET" && request.url === "/") {
+    statusPage(response);
+    return;
+  }
   if (request.method === "GET" && request.url === "/healthz") {
     reply(response, 200, { status: "listening" });
     return;
@@ -93,4 +135,6 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
 
 createServer({ requestTimeout: 10_000, headersTimeout: 5_000, connectionsCheckingInterval: 1_000 }, (request, response) => {
   void handle(request, response);
-}).listen(port, host, () => console.error("[host] Escuchando en el puerto " + port));
+}).listen(port, host, () => console.error(
+  `[host] ${startedAt} escuchando en ${host}:${port} | países=${dataMode} | consultas autenticadas`
+));

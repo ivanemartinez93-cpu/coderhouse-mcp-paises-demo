@@ -1,0 +1,69 @@
+{
+  "origin": "https://demo-mcp-paises-gemini.spry-calf-1601.chatgpt.site",
+  "checkedAt": "2026-12-01T19:33:01.390Z",
+  "checks": {
+    "unauthorizedBridge": 401,
+    "samePopulationYear": 2025,
+    "difference": 4199725
+  },
+  "demonstrations": [
+    {
+      "preset": "compare",
+      "status": "complete",
+      "question": "Compará las capitales de Argentina y Canadá.",
+      "text": "Argentina: Buenos Aires. Canadá: Ottawa.",
+      "model": "gemini-3-flash-preview",
+      "turns": 2,
+      "toolCalls": 2,
+      "trace": [
+        {
+          "turn": 1,
+          "tool": "get_country_info",
+          "args": {
+            "country": "argentina"
+          },
+          "ok": true,
+          "source": "world-bank-v2"
+        },
+        {
+          "turn": 1,
+          "tool": "get_country_info",
+          "args": {
+            "country": "canada"
+          },
+          "ok": true,
+          "source": "world-bank-v2"
+        }
+      ],
+      "evidence": [
+        {
+          "name": "Argentina",
+          "capital": "Buenos Aires",
+          "region": "Latin America & Caribbean",
+          "population": 45851378,
+          "populationYear": 2025,
+          "source": "world-bank-v2"
+        },
+        {
+          "name": "Canada",
+          "capital": "Ottawa",
+          "region": "North America",
+          "population": 41651653,
+          "populationYear": 2025,
+          "source": "world-bank-v2"
+        }
+      ]
+    },
+    {
+      "preset": "off-topic",
+      "status": "complete",
+      "question": "¿Cómo se prepara una pizza?",
+      "text": "Consulta fuera del alcance geográfico de esta demostración.",
+      "model": "gemini-3-flash-preview",
+      "turns": 1,
+      "toolCalls": 0,
+      "trace": [],
+      "evidence": []
+    }
+  ]
+}
