@@ -1,0 +1,26 @@
+{
+  "name": "coderhouse-mcp-countries-gemini",
+  "version": "1.0.0",
+  "description": "Servidor MCP de países y host Gemini para el proyecto de Coderhouse",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.9" },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "start": "node --env-file-if-exists=.env dist/http.js",
+    "agent": "node --env-file-if-exists=.env dist/main.js",
+    "mcp:check": "node dist/check-mcp.js",
+    "agent:check": "node dist/check-agent.js",
+    "mcp:transcript": "node scripts/capture-mcp-transcript.mjs"
+  },
+  "dependencies": {
+    "@google/genai": "3.6.1",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.1",
+    "typescript": "5.9.3"
+  }
+}

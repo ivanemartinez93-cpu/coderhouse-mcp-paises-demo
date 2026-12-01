@@ -1,0 +1,118 @@
+import {
+  GoogleGenAI,
+  type Content,
+  type FunctionDeclaration,
+  type GenerateContentParameters,
+  type GenerateContentResponse,
+  type Part
+} from "@google/genai";
+import { z } from "zod";
+import { callCountryTool, connectCountryMcp, discoverCountryTools } from "./mcp-client.js";
+import type { CountryOutputSchema } from "./countries.js";
+
+export const DEFAULT_MODEL = "gemini-3.8-flash";
+export const QuestionSchema = z.string().trim().min(1).max(500);
+const MAX_MODEL_TURNS = 5;
+const MAX_TOOL_CALLS = 5;
+
+const systemInstruction = [
+  "Respondé en el idioma de la pregunta. Solo atendés consultas geográficas sobre Argentina, Canadá y Japón.",
+  "Consultá get_country_info antes de afirmar datos del país. Usá el código del país esperado por el schema.",
+  "Basá los datos en resultados válidos de la herramienta y no inventes cifras, fuentes o fechas.",
+  "Si source es fixture, etiquetá los datos como ilustrativos. Si hubo un error, explicá qué dato no se pudo verificar."
+].join(" ");
+
+type Generate = (request: GenerateContentParameters) => Promise<GenerateContentResponse>;
+
+export function createGeminiGenerator(): Generate {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) throw new Error("Configurá GEMINI_API_KEY en el entorno.");
+  const sdk = new GoogleGenAI({
+    apiKey,
+    vertexai: false,
+    httpOptions: { timeout: 20_000, retryOptions: { attempts: 1 } }
+  });
+  return request => sdk.models.generateContent(request);
+}
+
+type AgentOptions = {
+  generate?: Generate;
+  countryMode?: "fixture" | "live";
+};
+
+export async function runAgent(question: string, options: AgentOptions = {}) {
+  const cleanQuestion = QuestionSchema.parse(question);
+  const generate = options.generate ?? createGeminiGenerator();
+  const model = process.env.GEMINI_MODEL?.trim() || DEFAULT_MODEL;
+  const client = await connectCountryMcp(options.countryMode);
+  try {
+    const discovered = await discoverCountryTools(client);
+    const functionDeclarations: FunctionDeclaration[] = discovered.map(tool => ({
+      name: tool.name,
+      description: tool.description,
+      parametersJsonSchema: {
+        type: tool.inputSchema.type,
+        properties: tool.inputSchema.properties,
+        required: tool.inputSchema.required,
+        additionalProperties: false
+      }
+    }));
+    const availableNames = new Set(discovered.map(tool => tool.name));
+    const contents: Content[] = [{ role: "user", parts: [{ text: cleanQuestion }] }];
+    const evidence = new Map<string, z.infer<typeof CountryOutputSchema>>();
+    let toolCalls = 0;
+
+    for (let turn = 1; turn <= MAX_MODEL_TURNS; turn += 1) {
+      const response = await generate({
+        model,
+        contents: [...contents],
+        config: {
+          systemInstruction,
+          tools: [{ functionDeclarations }],
+          maxOutputTokens: 2048,
+          automaticContinuation: false,
+          automaticFunctionCalling: { disable: true }
+        }
+      });
+      const modelContent = response.candidates?.[0]?.content;
+      const calls = response.functionCalls ?? [];
+      if (calls.length === 0) {
+        const text = response.text?.trim();
+        if (evidence.size === 0 || !text) {
+          return { status: "sin_evidencia", text: "No se obtuvieron datos verificables para esta consulta.", turns: turn, toolCalls, evidence: [] };
+        }
+        const sources = [...evidence.values()];
+        const label = sources.some(source => source.source === "fixture") ? "Fuente local de muestra. " : "";
+        return { status: "respondido", text: label + text, turns: turn, toolCalls, evidence: sources };
+      }
+
+      // Preserve the complete candidate (including any function IDs and thought signatures).
+      if (!modelContent) throw new Error("Gemini devolvió llamadas sin su mensaje completo.");
+      if (turn === MAX_MODEL_TURNS || toolCalls + calls.length > MAX_TOOL_CALLS) {
+        return { status: "limite_alcanzado", text: "La consulta alcanzó su límite de pasos.", turns: turn, toolCalls, evidence: [...evidence.values()] };
+      }
+      contents.push(modelContent);
+      const results: Part[] = [];
+      for (const call of calls) {
+        const name = call.name;
+        if (!name) throw new Error("Gemini devolvió una llamada sin nombre.");
+        toolCalls += 1;
+        const result = availableNames.has(name)
+          ? await callCountryTool(client, name, call.args)
+          : { ok: false, error: "Herramienta no disponible." };
+        if (result.ok && result.data) evidence.set(result.data.name, result.data);
+        results.push({
+          functionResponse: {
+            name,
+            ...(call.id ? { id: call.id } : {}),
+            response: result.ok ? { output: result.data } : { error: result.error }
+          }
+        });
+      }
+      contents.push({ role: "user", parts: results });
+    }
+    throw new Error("Límite de turnos inesperado.");
+  } finally {
+    await client.close();
+  }
+}
